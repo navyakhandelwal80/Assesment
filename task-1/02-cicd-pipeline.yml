@@ -1,0 +1,164 @@
+
+# PROPOSED TEMPLATE – NOT EXECUTED OR TESTED
+# Replace placeholders with actual AWS resources and commands.
+
+name: Placement Portal CI-CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: ap-south-1
+  ECR_REPOSITORY: placement-api
+  IMAGE_TAG: ${{ github.sha }}
+
+jobs:
+
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up runtime
+        run: echo "Configure project runtime here"
+
+      - name: Run unit tests
+        run: |
+          # PSEUDOCODE: replace with actual test command
+          echo "Run project unit tests"
+
+  build:
+    name: Build and Push Image
+    needs: test
+    runs-on: ubuntu-latest
+
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push image
+        id: meta
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          IMAGE="$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+
+  staging:
+    name: Deploy to Staging
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure AWS using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy staging
+        run: |
+          # PSEUDOCODE: configure ECS task definition
+          echo "Update staging task definition"
+          echo "Deploy image ${{ needs.build.outputs.image }}"
+          # Run aws ecs update-service here
+
+      - name: Wait for staging stability
+        run: |
+          # Replace with actual ECS cluster/service identifiers
+          aws ecs wait services-stable \
+            --cluster ${{ vars.STAGING_CLUSTER }} \
+            --services ${{ vars.STAGING_SERVICE }}
+
+      - name: Staging health check
+        run: |
+          # Replace URL with staging health endpoint
+          curl --fail --retry 5 --retry-delay 5 \
+            "${{ vars.STAGING_HEALTH_URL }}"
+
+  production:
+    name: Deploy to Production
+    needs: [build, staging]
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Configure AWS using OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Record previous task definition
+        id: previous
+        run: |
+          # PSEUDOCODE: obtain and save the last
+          # known-good production task definition ARN.
+          echo "Record previous deployment revision"
+
+      - name: Deploy new image
+        id: deploy
+        run: |
+          # PSEUDOCODE: register a new task definition
+          # using the immutable image digest.
+          echo "Deploy production image"
+          # Update ECS production service here
+
+      - name: Wait for production stability
+        id: stable
+        continue-on-error: true
+        run: |
+          aws ecs wait services-stable \
+            --cluster ${{ vars.PROD_CLUSTER }} \
+            --services ${{ vars.PROD_SERVICE }}
+
+      - name: Production health check
+        id: health
+        if: steps.stable.outcome == 'success'
+        continue-on-error: true
+        run: |
+          curl --fail --retry 3 --retry-delay 5 \
+            "${{ vars.PROD_HEALTH_URL }}"
+
+      - name: Rollback to previous image
+        if: |
+          steps.stable.outcome != 'success' ||
+          steps.health.outcome != 'success'
+        run: |
+          # PSEUDOCODE:
+          # Restore previously recorded task definition.
+          # Update ECS service to previous known-good revision.
+          # Wait for service stability and verify health.
+          echo "Rollback to previous production image"
+
+      - name: Fail release if deployment or rollback failed
+        if: |
+          steps.stable.outcome != 'success' ||
+          steps.health.outcome != 'success'
+        run: |
+          echo "Deployment failed. Check rollback status."
+          exit 1
